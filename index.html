@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Hue Catcher</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #07080f; overflow: hidden; display: grid; place-items: center; }
+  canvas { display: block; touch-action: none; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+// Hue Catcher: move the bowl, switch its colour, catch only drops of the matching colour.
+const W = 480, H = 720;
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+cv.width = W; cv.height = H;
+function fit() { const s = Math.min((innerWidth || W) / W, (innerHeight || H) / H); cv.style.width = W * s + "px"; cv.style.height = H * s + "px"; }
+addEventListener("resize", fit); fit();
+const pos = e => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) * W / (r.width || W), y: (e.clientY - r.top) * H / (r.height || H) }; };
+let ac;
+function beep(f, d = 0.1, type = "sine", v = 0.06) {
+  try {
+    ac = ac || new AudioContext();
+    const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime;
+    o.type = type; o.frequency.value = f; g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(1e-4, t + d);
+    o.connect(g).connect(ac.destination); o.start(t); o.stop(t + d);
+  } catch (e) {}
+}
+const load = k => { try { return +localStorage.getItem(k) || 0; } catch (e) { return 0; } };
+const save = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+function txt(s, x, y, size, color = "#fff", align = "center") {
+  ctx.font = `bold ${size}px system-ui, sans-serif`; ctx.fillStyle = color; ctx.textAlign = align; ctx.fillText(s, x, y);
+}
+const rand = (a, b) => a + Math.random() * (b - a);
+
+const COLORS = ["#ff4d6d", "#ffd23a", "#3ad6ff"], BOWL_Y = H - 70, HALF = 52;
+const G = { state: "menu", best: load("hueCatcherBest"), t: 0, deadT: 0, x: W / 2, color: 0, score: 0, lives: 5,
+  drops: [], spawn: 0, parts: [], keys: {}, flash: 0 };
+
+function start() { G.state = "play"; G.score = 0; G.lives = 5; G.drops = []; G.parts = []; G.spawn = 0.6; G.color = 0; }
+function action() {
+  if (G.state !== "play") { if (G.state === "dead" && G.deadT < 0.5) return; start(); return; }
+  G.color = (G.color + 1) % COLORS.length; beep(400 + G.color * 120, 0.05, "square", 0.03);
+}
+function lose() {
+  G.lives--; G.flash = 1; beep(140, 0.25, "sawtooth");
+  if (G.lives <= 0) { G.state = "dead"; G.deadT = 0; if (G.score > G.best) { G.best = G.score; save("hueCatcherBest", G.best); } }
+}
+cv.addEventListener("pointermove", e => { G.x = pos(e).x; });
+cv.addEventListener("pointerdown", e => { e.preventDefault(); G.x = pos(e).x; action(); });
+addEventListener("keydown", e => {
+  G.keys[e.code] = true;
+  if ((e.code === "Space" || e.code === "ArrowUp") && !e.repeat) { e.preventDefault(); action(); }
+});
+addEventListener("keyup", e => { G.keys[e.code] = false; });
+
+function update(dt) {
+  G.t += dt; G.flash = Math.max(0, G.flash - dt * 3);
+  for (const p of G.parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 600 * dt; p.life -= dt; }
+  G.parts = G.parts.filter(p => p.life > 0);
+  if (G.state === "dead") G.deadT += dt;
+  if (G.state !== "play") return;
+
+  if (G.keys.ArrowLeft || G.keys.KeyA) G.x -= 520 * dt;
+  if (G.keys.ArrowRight || G.keys.KeyD) G.x += 520 * dt;
+  G.x = Math.max(HALF, Math.min(W - HALF, G.x));
+
+  const level = Math.min(1, G.score / 60); // 0 to 1 difficulty ramp
+  G.spawn -= dt;
+  if (G.spawn <= 0) {
+    G.drops.push({ x: rand(30, W - 30), y: -20, c: Math.floor(Math.random() * 3), vy: rand(170, 230) + level * 220 });
+    G.spawn = 1.15 - level * 0.7;
+  }
+  for (const d of G.drops) {
+    d.y += d.vy * dt;
+    if (!d.done && d.y >= BOWL_Y - 6 && d.y <= BOWL_Y + 24 && Math.abs(d.x - G.x) < HALF) {
+      d.done = true;
+      if (d.c === G.color) {
+        G.score++; beep(660 + (G.score % 8) * 40, 0.1, "triangle");
+        for (let i = 0; i < 10; i++) G.parts.push({ x: d.x, y: BOWL_Y, vx: rand(-150, 150), vy: rand(-320, -80), life: 0.6, c: d.c });
+      } else lose();
+    } else if (!d.done && d.y > H + 20) { d.done = true; lose(); }
+  }
+  G.drops = G.drops.filter(d => !d.done);
+}
+
+function draw() {
+  ctx.fillStyle = "#0b0d1c"; ctx.fillRect(0, 0, W, H);
+  for (const d of G.drops) {
+    ctx.fillStyle = COLORS[d.c]; ctx.shadowColor = COLORS[d.c]; ctx.shadowBlur = 14;
+    ctx.beginPath(); ctx.arc(d.x, d.y, 13, 0, 7); ctx.fill();
+  }
+  ctx.shadowBlur = 0;
+  for (const p of G.parts) { ctx.globalAlpha = Math.min(1, p.life * 2); ctx.fillStyle = COLORS[p.c]; ctx.fillRect(p.x, p.y, 4, 4); }
+  ctx.globalAlpha = 1;
+  // Bowl.
+  ctx.strokeStyle = COLORS[G.color]; ctx.shadowColor = COLORS[G.color]; ctx.shadowBlur = 18; ctx.lineWidth = 10; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.arc(G.x, BOWL_Y - 14, HALF, 0.25, Math.PI - 0.25); ctx.stroke(); ctx.shadowBlur = 0;
+
+  if (G.state === "menu") {
+    txt("HUE CATCHER", W / 2, 230, 48);
+    txt("Catch drops that match the bowl colour.", W / 2, 290, 18, "#b9c0e0");
+    txt("Move: mouse, touch or arrow keys.", W / 2, 318, 18, "#b9c0e0");
+    txt("Switch colour: click, tap or Space.", W / 2, 346, 18, "#b9c0e0");
+    txt("CLICK TO START", W / 2, 420, 22, "#7fe0ff");
+    if (G.best) txt("Best " + G.best, W / 2, 456, 16, "#b9c0e0");
+    return;
+  }
+  txt(String(G.score), 20, 46, 36, "#fff", "left"); txt("BEST " + G.best, 22, 68, 13, "#b9c0e0", "left");
+  txt("♥".repeat(Math.max(0, G.lives)), W - 18, 44, 24, "#ff4d6d", "right");
+  if (G.flash > 0) { ctx.fillStyle = `rgba(255,77,109,${G.flash * 0.3})`; ctx.fillRect(0, 0, W, H); }
+  if (G.state === "dead") {
+    ctx.fillStyle = "rgba(7,8,15,0.75)"; ctx.fillRect(0, 0, W, H);
+    txt("GAME OVER", W / 2, 300, 46); txt("Score " + G.score, W / 2, 350, 28, "#ffd23a");
+    txt(G.score >= G.best && G.score > 0 ? "New best!" : "Best " + G.best, W / 2, 382, 16, "#b9c0e0");
+    if (G.deadT > 0.5) txt("TAP TO RETRY", W / 2, 440, 20, "#7fe0ff");
+  }
+}
+
+let last = performance.now();
+function frame(now) { const dt = Math.min(0.033, (now - last) / 1000); last = now; update(dt); draw(); requestAnimationFrame(frame); }
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
